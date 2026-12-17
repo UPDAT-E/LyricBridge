@@ -107,6 +107,26 @@ namespace LyricBridge
             return left.Length == right.Length ? .99 : .86;
         }
         internal static string ReleaseKey(string value) => Norm(Regex.Replace(Clean(value), @"(?i)\s*(?:[-–—]\s*|\()(?:(?:deluxe|expanded)(?: edition)?|single|ep)\)?$", ""));
+        private static readonly string[] ReleaseSuffixes =
+        {
+            "originalmotionpicturesoundtrack", "originalvideogamesoundtrack", "originalgamesoundtrack",
+            "originalmotionpicturescore", "originalvideogamescore", "originalsoundtrack", "originalscore",
+            "selectedsoundtrack", "completesoundtrack", "completescore", "selectedtracks", "selectedscores",
+            "soundtrack", "soundtracks"
+        };
+        private static string AlbumFamily(string value)
+        {
+            string key = ReleaseKey(value);
+            foreach (var suffix in ReleaseSuffixes)
+                if (key.Length > suffix.Length && key.EndsWith(suffix, StringComparison.Ordinal))
+                    return key[..^suffix.Length];
+            return key;
+        }
+        private static bool FamilyVariant(string a, string b)
+        {
+            string fa = AlbumFamily(a), fb = AlbumFamily(b);
+            return fa.Length > 0 && fa == fb && (fa != ReleaseKey(a) || fb != ReleaseKey(b));
+        }
         internal static string TitleIdentity(string value)
         {
             // Providers reorder/merge trailing edition labels. Preserve every
@@ -129,9 +149,23 @@ namespace LyricBridge
         {
             bool sameAlbum = Norm(album).Length > 0 && Norm(candidate.Album) == Norm(album);
             bool edition = Norm(album).Length > 0 && Norm(candidate.Album).Length > 0 && !sameAlbum;
-            if (edition && (ReleaseKey(album).Length == 0 || ReleaseKey(candidate.Album) != ReleaseKey(album))) return 0;
+            // Soundtrack releases list the same recording under "Original Soundtrack" locally
+            // and "Selected Tracks" on providers, while the performer tag differs from the
+            // catalogue composer credit. Only a release-family variant with exact title,
+            // matching version and near-identical duration may cross that artist difference.
+            bool familyVariant = edition && FamilyVariant(album, candidate.Album);
+            if (edition && !familyVariant && (ReleaseKey(album).Length == 0 || ReleaseKey(candidate.Album) != ReleaseKey(album))) return 0;
             if (Norm(artist).Length == 0 && (!sameAlbum || duration <= 0 || candidate.Duration <= 0)) return 0;
             double score = Score(candidate.Title, candidate.Artist, title, artist, candidate.Duration, duration, allowShortPlayback && sameAlbum);
+            if (familyVariant && score == 0 && Norm(artist).Length > 0 && Norm(candidate.Artist).Length > 0
+                && CreditScore(candidate.Artist, artist) == 0
+                && (Norm(candidate.Title) == Norm(title) || TitleIdentity(candidate.Title) == TitleIdentity(title))
+                && Version(candidate.Title) == Version(title)
+                && duration > 0 && candidate.Duration > 0 && Math.Abs(candidate.Duration - duration) <= 3)
+            {
+                double durationScore = Math.Max(0, 1 - Math.Abs(candidate.Duration - duration) / 12);
+                score = .5 + .3 * .7 + .1 * durationScore + .1;
+            }
             if (LiveAlbum(candidate.Album) != LiveAlbum(album) && candidate.Album.Length > 0 && !LiveAlbum(title)) return 0;
             return Math.Max(0, score - (edition ? .04 : Norm(album).Length > 0 && Norm(candidate.Album).Length == 0 ? .03 : 0));
         }
@@ -254,7 +288,7 @@ namespace LyricBridge
 
         public static async Task LoadAsync(PlayState state, string key, string title, string artist, string album, double duration)
         {
-            CancellationTokenSource cancel; long revision; string fixedSource; bool allowShortPlayback;
+            CancellationTokenSource cancel; long revision; string fixedSource; bool allowShortPlayback; string player;
             lock (state.Gate)
             {
                 if (state.Key != key || state.LyricBusy) return;
@@ -263,12 +297,13 @@ namespace LyricBridge
                 cancel = state.LyricCancel = new CancellationTokenSource(TimeSpan.FromSeconds(22));
                 revision = ++state.LyricRevision;
                 fixedSource = PreferredSource;
+                player = state.Player;
                 allowShortPlayback = AllowsShortPlayback(state.Player);
                 state.Lyr = new LyricDoc { Source = "searching", Note = I18n.T("note_searching") };
             }
             try
             {
-                var doc = await ResolveAsync(title, artist, album, duration, cancel.Token, fixedSource, allowShortPlayback);
+                var doc = await ResolveAsync(title, artist, album, duration, cancel.Token, fixedSource, allowShortPlayback, player);
                 lock (state.Gate)
                     if (state.Key == key && state.LyricRevision == revision && !cancel.IsCancellationRequested)
                     { state.SetLyric(doc); Save(title, artist, album, doc); }
@@ -291,11 +326,13 @@ namespace LyricBridge
             }
         }
         public static Task<LyricDoc> ResolveForTest(string title, string artist, double duration) => ResolveAsync(title, artist, "", duration, CancellationToken.None);
-        internal static async Task<LyricDoc> ResolveAsync(string title, string artist, string album, double duration, CancellationToken token, string fixedSource = "", bool allowShortPlayback = false)
+        internal static async Task<LyricDoc> ResolveAsync(string title, string artist, string album, double duration, CancellationToken token, string fixedSource = "", bool allowShortPlayback = false, string player = "")
         {
             string unavailable = UnavailableSource(fixedSource);
             if (unavailable.Length > 0) return new LyricDoc { Source = "none", Note = unavailable };
             if (fixedSource == "unsupported") return new LyricDoc { Source = "none", Note = "所选播放器尚无可用的固定歌词接口，或不能确定内部音源；不会搜索其他平台。可手动导入歌词。" };
+            // 本地同目录同名 LRC 优先于缓存和在线匹配，避免歌手/专辑署名差异导致误拒。
+            if (LocalLyrics.TryReadFoobar(player, title, artist, album, out var adjacent)) return adjacent;
             void ExplainShortPlayback(LyricDoc doc)
             {
                 if (allowShortPlayback && ShortPlayback(doc.Duration, duration))

@@ -24,6 +24,24 @@ namespace LyricBridge
             Check(LyricLoader.Score("Hello", "Adele", "Hello（你好）", "Adele", 295, 296) >= .84
                 && LyricLoader.Score("Hello", "Adele", "Hello（你好）", "Adele", 295, 0) == 0
                 && LyricLoader.Score("Hello", "Adele", "Hello（现场版）", "Adele", 295, 295) == 0, "translated title needs corroboration");
+            string localDir = Path.Combine(Path.GetTempPath(), "lb-local-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(localDir);
+                string vocal = Path.Combine(localDir, "02. Test Song.flac");
+                string offVocal = Path.Combine(localDir, "02. Test Song (Off Vocal).flac");
+                File.WriteAllText(vocal, "");
+                File.WriteAllText(offVocal, "");
+                Check(LocalLyrics.PickBest(new[] { vocal, offVocal }, "Test Song", "Artist", "Album") == vocal
+                    && LocalLyrics.PickBest(new[] { vocal, offVocal }, "Test Song (Off Vocal)", "Artist", "Album") == offVocal
+                    && LocalLyrics.PickBest(new[] { vocal, Path.Combine(localDir, "03. Other.flac") }, "Test Song", "Artist", "Album") == vocal,
+                    "local audio handle matches playing title including version markers");
+                File.WriteAllText(Path.Combine(localDir, "02. Test Song.lrc"), "[00:01.00]Local line\n[00:05.00]Second line");
+                var adjacent = LocalLyrics.AdjacentLrc(vocal);
+                Check(adjacent != null && adjacent.Ok && adjacent.Source == "local" && adjacent.Lines.Count == 2
+                    && adjacent.Note.StartsWith("本地 LRC · ") && adjacent.Score == 1, "same-folder LRC is read without online search");
+            }
+            finally { try { Directory.Delete(localDir, true); } catch { } }
             Check(LyricLoader.Score("起风了", "冯沁苑(买辣椒也用券)", "起风了", "买辣椒也用券", 325, 325) >= .84
                 && LyricLoader.CreditScore("Adele", "Adele Tribute") == 0, "artist alias and unrelated substring");
             using (var search = JsonDocument.Parse("""{"status_code":0,"result_groups":[{"data":[{"entity":{"track":{"id":7312345678901234567,"name":"Song","artists":[{"name":"Singer"}],"duration":180000}}}]}]}"""))
@@ -180,6 +198,13 @@ namespace LyricBridge
                 "live and remix labels remain distinct");
             Check(LyricLoader.Score("Song (Part 1)", "Singer", "Song (Part 2)", "Singer", 200, 200) == 0,
                 "meaningful parenthetical title text is preserved");
+            var soundtrack = new LyricCandidate { Title = "Theme of the Game", Artist = "Composer", Album = "GAME Selected Tracks", Duration = 326 };
+            Check(LyricLoader.Score(soundtrack, "Theme of the Game", "Vocalist", "GAME Original Soundtrack", 325.9) >= .84,
+                "soundtrack release family matches a vocalist tag against a composer credit");
+            Check(LyricLoader.Score(soundtrack, "Theme of the Game", "Vocalist", "GAME Original Soundtrack", 340) == 0
+                && LyricLoader.Score(soundtrack, "Theme of the Game", "Vocalist", "Unrelated Album", 325.9) == 0
+                && LyricLoader.Score(soundtrack, "Theme of the Game (Off Vocal)", "Vocalist", "GAME Original Soundtrack", 325.9) == 0,
+                "release-family match still requires timing, album family and exact version");
             var plain = LyricLoader.FromText("first line\nsecond line", "local");
             Check(plain.Ok && !plain.Synced && plain.Lines.Count == 0, "plain lyrics never get fabricated timestamps");
             var translated = LyricLoader.FromText("[00:01]Hello", "local", "[00:01]你好");
