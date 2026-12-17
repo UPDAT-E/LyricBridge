@@ -21,6 +21,20 @@
 - SPlayer：https://github.com/imsyy/SPlayer
 - HyPlayer：https://github.com/HyPlayer/HyPlayer
 
+### foobar2000 本地同名 LRC（本 fork 新增）
+
+针对“foobar2000 曲库里的歌曲同目录已有同名 `.lrc`，LyricBridge 却仍去在线匹配或匹配不到”的情况，本 fork 做了以下修改：
+
+- **定位当前播放文件**：播放器为 `foobar2000` 时，通过 Windows 句柄枚举（`NtQuerySystemInformation` + `GetFinalPathNameByHandle`）找到 foobar2000 当前打开的音频文件。同时打开多个音频文件时，会按文件名与歌名、版本标记（Off Vocal / Instrumental / Live / Remix 等）挑选最匹配的一个。
+- **读取同目录同名歌词**：在音频文件所在目录查找同名 `.lrc` / `.LRC` / `.txt` / `.TXT`（不超过 500 KB）。编码依次尝试 UTF-8（含 BOM）、UTF-16 LE/BE，失败后回退 GB18030，解析复用已有的 `LyricLoader.FromText`。
+- **优先于缓存与在线检索**：命中本地 LRC 后直接返回（`source = "local"`、`score = 1`），不再触发本地缓存或任何在线请求；未命中时才回退到原有逻辑。
+- **只影响 foobar2000**：其他播放器、在线歌词源、界面语言和壁纸协议均未改动。
+- **验证**：内置 `--self-test` 560 项通过；用带同目录同名 3 行 `.lrc` 的测试音频实测，WebSocket 状态返回 `lyr.source = "local"`、`lyr.n = 3`、`lyr.trace = []`，壁纸正常显示歌词。
+
+注意：播放进度仍依赖系统媒体会话提供的播放时间轴（foobar2000 可配合 foo_smtc 插件使用）。
+
+本次改动文件：`LocalLyrics.cs`（新增）、`Lyrics.cs`、`LyricsSelfTest.cs`、`README.md`。
+
 ### 歌词来源说明
 
 - **自动检索（默认）**　同时查询网易云音乐、QQ 音乐、酷狗音乐、汽水音乐（实验性）和 LRCLIB，根据歌名、歌手、专辑和时长尝试匹配歌词。兼容部分专辑版本后缀和歌手别名。歌手缺失时必须有相符的专辑和时长。
